@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CEL·TRACE STUDIO — 动漫赛璐璐纯矢量化与阴影指定线提取</title>
+  <meta name="description" content="将彩色动漫原画自动转换为无抗锯齿完全二值化赛璐璐、纯三次贝塞尔矢量线稿、红蓝阴影指定线（RETAS/PaintMan 规范）以及分层 PSD/SVG 工程文件。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="studio-shell">
+    <!-- 顶部工具栏 -->
+    <header class="studio-topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="mark-black"></span>
+          <span class="mark-blue"></span>
+          <span class="mark-red"></span>
+        </div>
+        <div class="brand-text">
+          <h1>3层纯矢量化 &amp; 阴影指定线提取</h1>
+          <span class="brand-sub">CEL·TRACE STUDIO · 完全二值化赛璐璐 / 矢量线稿 / RETAS 指定线 / 分层 PSD</span>
+        </div>
+      </div>
+
+      <div class="topbar-metrics" id="metrics-bar">
+        <span class="metric-chip" id="metric-res">— × —</span>
+        <span class="metric-chip" id="metric-paths">— 条 SVG 路径</span>
+        <span class="metric-chip" id="metric-time">— ms</span>
+      </div>
+
+      <div class="topbar-actions">
+        <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
+        <button class="btn btn-secondary" id="btn-demo" title="加载内置示例原画">示例原画</button>
+        <button class="btn btn-primary" id="btn-upload" title="上传任意动漫彩色图">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          上传图片
+        </button>
+      </div>
+    </header>
+
+    <!-- 三栏主工作区 -->
+    <main class="studio-workspace">
+      <!-- 左栏：5阶段流程 + 分屏对比 + 实时图层 + 提取参数 -->
+      <aside class="panel panel-left">
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>处理流程阶段</h2>
+            <span class="section-tag">5 STAGES</span>
+          </div>
+          <nav class="stage-list" id="stage-list" aria-label="处理流程阶段">
+            <button class="stage-item" data-stage="original" id="stage-btn-original">
+              <span class="stage-num">01</span>
+              <span class="stage-info">
+                <span class="stage-title">原始原画</span>
+                <span class="stage-desc">输入的彩色动漫图像</span>
+              </span>
+            </button>
+            <button class="stage-item" data-stage="cel" id="stage-btn-cel">
+              <span class="stage-num">02</span>
+              <span class="stage-info">
+                <span class="stage-title">完全二值化赛璐璐</span>
+                <span class="stage-desc">去渐变、零抗锯齿纯平涂色块</span>
+              </span>
+            </button>
+            <button class="stage-item active" data-stage="lineart" id="stage-btn-lineart">
+              <span class="stage-num">03</span>
+              <span class="stage-info">
+                <span class="stage-title">纯矢量黑色主线</span>
+                <span class="stage-desc">VTracer 样条曲线 SVG 主线稿</span>
+              </span>
+            </button>
+            <button class="stage-item" data-stage="trace" id="stage-btn-trace">
+              <span class="stage-num">04</span>
+              <span class="stage-info">
+                <span class="stage-title">阴影指定线提取</span>
+                <span class="stage-desc">黑主线 + 蓝阴影线 + 红高光线</span>
+              </span>
+            </button>
+            <button class="stage-item" data-stage="role_map" id="stage-btn-role_map">
+              <span class="stage-num">05</span>
+              <span class="stage-info">
+                <span class="stage-title">分层合成预览</span>
+                <span class="stage-desc">基础色 / 1影 / 2影 / 高光独立分层</span>
+              </span>
+            </button>
+          </nav>
+
+          <!-- 阶段 04 / 05 子视图切换 -->
+          <div class="submode-bar" id="submode-bar" hidden>
+            <button class="submode-btn active" data-submode="vector" id="submode-a">SVG 矢量</button>
+            <button class="submode-btn" data-submode="retas" id="submode-b">RETAS 二值PNG</button>
+          </div>
+        </section>
+
+        <!-- 分屏对比控制 -->
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>滑动分屏对比</h2>
+            <label class="toggle-switch" title="开启或关闭分屏对比">
+              <input type="checkbox" id="wipe-toggle" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="wipe-presets" id="wipe-presets">
+            <button class="preset-btn active" data-left="original" data-right="trace">
+              <span>原始原画</span><span class="arrow">◀▶</span><span>阴影指定线</span>
+            </button>
+            <button class="preset-btn" data-left="original" data-right="cel">
+              <span>原始原画</span><span class="arrow">◀▶</span><span>二值化赛璐璐</span>
+            </button>
+            <button class="preset-btn" data-left="original" data-right="lineart">
+              <span>原始原画</span><span class="arrow">◀▶</span><span>纯矢量黑线稿</span>
+            </button>
+            <button class="preset-btn" data-left="cel" data-right="role_map">
+              <span>二值化赛璐璐</span><span class="arrow">◀▶</span><span>分层色检图</span>
+            </button>
+          </div>
+
+          <div class="wipe-custom-row">
+            <select id="wipe-left-select" aria-label="左侧对比阶段">
+              <option value="original" selected>01 原画</option>
+              <option value="cel">02 二值化</option>
+              <option value="lineart">03 黑主线</option>
+              <option value="trace">04 影指定线</option>
+              <option value="role_map">05 分层图</option>
+            </select>
+            <span class="wipe-sep">◀▶</span>
+            <select id="wipe-right-select" aria-label="右侧对比阶段">
+              <option value="original">01 原画</option>
+              <option value="cel">02 二值化</option>
+              <option value="lineart">03 黑主线</option>
+              <option value="trace" selected>04 影指定线</option>
+              <option value="role_map">05 分层图</option>
+            </select>
+          </div>
+        </section>
+
+        <!-- 实时 SVG 图层开关 -->
+        <section class="panel-section" id="layer-panel">
+          <div class="section-header">
+            <h2>图层实时开关</h2>
+            <span class="section-tag">LIVE SVG</span>
+          </div>
+          <div class="layer-grid" id="layer-toggles">
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-lineart-black" checked /><span class="dot dot-black"></span>黑色主线</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-trace-highlight" checked /><span class="dot dot-red"></span>高光线(红)</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-trace-shadow1" checked /><span class="dot dot-blue"></span>1影线(蓝)</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-trace-shadow2" checked /><span class="dot dot-cyan"></span>2影线(浅蓝)</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-highlight" checked /><span class="dot dot-hl"></span>高光填色</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-shadow2" checked /><span class="dot dot-sh2"></span>2影填色</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-shadow1" checked /><span class="dot dot-sh1"></span>1影填色</label>
+            <label class="layer-chip"><input type="checkbox" data-layer="layer-base" checked /><span class="dot dot-base"></span>基础色填色</label>
+          </div>
+        </section>
+
+        <!-- 算法提取参数 -->
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>提取参数调优</h2>
+            <span class="section-tag">TUNING</span>
+          </div>
+          <div class="param-list">
+            <label class="param-row">
+              <span class="param-label">目标聚类色数 <strong id="val-colors">16</strong></span>
+              <input type="range" id="param-colors" min="6" max="24" step="1" value="16" />
+            </label>
+            <label class="param-row">
+              <span class="param-label">黑线提取灵敏度 <strong id="val-sens">0.55</strong></span>
+              <input type="range" id="param-sens" min="0.20" max="0.90" step="0.05" value="0.55" />
+            </label>
+            <label class="param-row">
+              <span class="param-label">渐变保边平滑 <strong id="val-smooth">2</strong></span>
+              <input type="range" id="param-smooth" min="1" max="4" step="1" value="2" />
+            </label>
+            <label class="param-row">
+              <span class="param-label">指定线粗细 <strong id="val-trace">2 px</strong></span>
+              <input type="range" id="param-trace" min="1" max="4" step="1" value="2" />
+            </label>
+          </div>
+          <button class="btn btn-reprocess" id="btn-reprocess">应用参数并重新计算</button>
+        </section>
+      </aside>
+
+      <!-- 中栏：交互画布 + 缩放 + 导出工具条 -->
+      <section class="viewport-column">
+        <div class="viewport-toolbar">
+          <div class="toolbar-group">
+            <button class="tool-btn" id="btn-zoom-out" title="缩小">−</button>
+            <span class="zoom-readout" id="zoom-readout">100%</span>
+            <button class="tool-btn" id="btn-zoom-in" title="放大">＋</button>
+            <button class="tool-btn" id="btn-zoom-fit" title="适应窗口">适配</button>
+          </div>
+
+          <div class="trace-legend">
+            <span class="legend-item"><i class="swatch-line line-black"></i>黑色主线</span>
+            <span class="legend-item"><i class="swatch-line line-blue"></i>1影线</span>
+            <span class="legend-item"><i class="swatch-line line-cyan"></i>2影线</span>
+            <span class="legend-item"><i class="swatch-line line-red"></i>高光线</span>
+          </div>
+
+          <div class="toolbar-group export-group">
+            <button class="export-btn" id="btn-exp-svg" title="导出带语义分组的全分层纯矢量 SVG">分层 SVG</button>
+            <button class="export-btn" id="btn-exp-line-svg" title="导出纯矢量黑色主线 SVG">线稿 SVG</button>
+            <button class="export-btn" id="btn-exp-retas" title="导出 RETAS/PaintMan 规范严格 4 色零抗锯齿 PNG">RETAS PNG</button>
+            <button class="export-btn export-btn-accent" id="btn-exp-psd" title="导出 9 图层 PSD（支持 CSP / Photoshop）">导出分层 PSD</button>
+          </div>
+        </div>
+
+        <!-- 画布视口 -->
+        <div class="canvas-viewport" id="canvas-viewport">
+          <div class="drop-overlay" id="drop-overlay" hidden>
+            <div class="drop-box">
+              <p class="drop-title">松开鼠标自动解析图像</p>
+              <p class="drop-sub">支持 PNG / JPG / WebP · 自动矢量化与阴影指定线提取</p>
+            </div>
+          </div>
+
+          <div class="loading-overlay" id="loading-overlay">
+            <div class="spinner"></div>
+            <p id="loading-text">正在执行矢量化与色指定分类...</p>
+          </div>
+
+          <div class="artboard-wrap" id="artboard-wrap">
+            <div class="artboard" id="artboard">
+              <div class="layer-slot" id="slot-right"></div>
+              <div class="layer-slot layer-slot-left" id="slot-left"></div>
+              <img class="highlight-overlay" id="highlight-overlay" alt="" hidden />
+              <div class="wipe-divider" id="wipe-divider">
+                <div class="wipe-handle" id="wipe-handle" role="slider" aria-label="分屏对比滑块" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0">
+                  <span>◀</span><span>▶</span>
+                </div>
+              </div>
+              <div class="canvas-badge badge-left" id="badge-left">01 原始原画</div>
+              <div class="canvas-badge badge-right" id="badge-right">04 阴影指定线提取</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右栏：色指定调色板自动识别 -->
+      <aside class="panel panel-right">
+        <div class="palette-header">
+          <div class="section-header">
+            <h2>色指定调色板自动识别</h2>
+            <button class="btn-ghost-xs" id="btn-exp-json" title="下载色指定 JSON">JSON</button>
+          </div>
+          <p class="palette-hint">悬停色卡可高亮对应区域 · 点击标签可手动切换 <strong>基础色 / 1影 / 2影 / 高光</strong></p>
+
+          <div class="role-filters" id="role-filters">
+            <button class="filter-pill active" data-filter="all">全部 <span class="cnt" id="cnt-all">0</span></button>
+            <button class="filter-pill" data-filter="base">基础色 <span class="cnt" id="cnt-base">0</span></button>
+            <button class="filter-pill" data-filter="shadow1">1影 <span class="cnt" id="cnt-shadow1">0</span></button>
+            <button class="filter-pill" data-filter="shadow2">2影 <span class="cnt" id="cnt-shadow2">0</span></button>
+            <button class="filter-pill" data-filter="highlight">高光 <span class="cnt" id="cnt-highlight">0</span></button>
+          </div>
+        </div>
+
+        <div class="palette-grid" id="palette-grid"></div>
+
+        <div class="palette-footer" id="palette-footer">
+          <div class="stat-mini">
+            <span>主线路径</span><strong id="stat-line">—</strong>
+          </div>
+          <div class="stat-mini">
+            <span>1影线</span><strong id="stat-sh1">—</strong>
+          </div>
+          <div class="stat-mini">
+            <span>2影线</span><strong id="stat-sh2">—</strong>
+          </div>
+          <div class="stat-mini">
+            <span>高光线</span><strong id="stat-hl">—</strong>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
