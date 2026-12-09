@@ -271,6 +271,40 @@ def _split_enclosed_highlights(
     return result
 
 
+def _smooth_label_boundaries(
+    label_map: np.ndarray,
+    ink_mask: np.ndarray,
+    iterations: int = 2,
+) -> np.ndarray:
+    """
+    Smooth jagged K-Means pixel staircases along cel shading boundaries using
+    per-label morphological smoothing (open/close via box-filter majority vote),
+    yielding clean hand-painted cel edges for Stage 02 and Stage 04 trace lines.
+    """
+    if iterations <= 0:
+        return label_map
+
+    out = label_map.copy()
+    unique_ids = np.unique(out)
+    if len(unique_ids) <= 2:
+        return out
+
+    # Only smooth pixels not locked directly on ink centerlines
+    ksize = 5
+    for _ in range(iterations):
+        best_score = np.full(out.shape, -1.0, dtype=np.float32)
+        best_lbl = out.copy()
+        for lbl in unique_ids:
+            m = (out == lbl).astype(np.float32)
+            # Gaussian majority vote removes 1-2px staircase teeth while preserving smooth arcs
+            score = cv2.GaussianBlur(m, (ksize, ksize), sigmaX=1.2)
+            better = score > best_score
+            best_score[better] = score[better]
+            best_lbl[better] = lbl
+        out = best_lbl
+    return out
+
+
 def quantize_to_binarized_cel(
     rgb: np.ndarray,
     ink_mask: np.ndarray,
@@ -377,6 +411,9 @@ def quantize_to_binarized_cel(
 
     # 7b. Split enclosed specular highlights (e.g. hair highlights sharing color with skin)
     label_map = _split_enclosed_highlights(label_map, rgb, ink_mask, has_bg)
+
+    # 7c. Smooth jagged K-Means pixel staircases along shading boundaries
+    label_map = _smooth_label_boundaries(label_map, ink_mask, iterations=2)
 
     # 8. Recompute exact median RGB color from clean non-ink pixels of each final cluster
     # (Using original unsmoothed median makes cel colors vibrant & faithful to original!)

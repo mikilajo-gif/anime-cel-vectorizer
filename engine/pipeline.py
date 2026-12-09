@@ -21,8 +21,9 @@ import numpy as np
 from PIL import Image
 
 from .cel_quantizer import CelQuantizationResult, quantize_to_binarized_cel
+from .centerline import render_strokes_to_rgb
 from .color_classifier import PaletteColorEntry, classify_palette
-from .lineart import extract_main_lineart
+from .lineart import LineartResult, extract_main_lineart_v2
 from .psd_writer import write_layered_psd
 from .trace_lines import TraceLinesResult, extract_trace_lines
 from .vectorizer import build_all_svgs
@@ -180,18 +181,18 @@ def _build_layers_and_stage05(
             + np.array([250, 204, 21], dtype=np.float32) * 0.85
         ).astype(np.uint8)
 
-    # Trace guides + crisp black main lineart on top
-    role_map_rgb[trace.shadow1_mask > 0] = np.array([0, 92, 255], dtype=np.uint8)
-    role_map_rgb[trace.shadow2_mask > 0] = np.array([29, 78, 216], dtype=np.uint8)
-    role_map_rgb[trace.highlight_mask > 0] = np.array([239, 68, 68], dtype=np.uint8)
-    role_map_rgb[ink_bool] = np.array([15, 15, 18], dtype=np.uint8)
+    # Trace guides + crisp Douga centerline black main lineart on top
+    role_map_rgb = render_strokes_to_rgb(trace.shadow1_strokes, role_map_rgb, (0, 92, 255), antialiased=True)
+    role_map_rgb = render_strokes_to_rgb(trace.shadow2_strokes, role_map_rgb, (29, 78, 216), antialiased=True)
+    role_map_rgb = render_strokes_to_rgb(trace.highlight_strokes, role_map_rgb, (239, 68, 68), antialiased=True)
+    role_map_rgb = render_strokes_to_rgb(trace.main_line_strokes, role_map_rgb, (14, 14, 18), antialiased=True)
 
     # --- Stage 05 Clean Cel + Trace Composite ---
-    comp_rgb = quant.cel_with_ink_rgb.copy()
-    comp_rgb[trace.shadow1_mask > 0] = np.array([0, 92, 255], dtype=np.uint8)
-    comp_rgb[trace.shadow2_mask > 0] = np.array([0, 174, 239], dtype=np.uint8)
-    comp_rgb[trace.highlight_mask > 0] = np.array([255, 42, 42], dtype=np.uint8)
-    comp_rgb[ink_bool] = np.array([12, 12, 16], dtype=np.uint8)
+    comp_rgb = quant.cel_flat_rgb.copy()
+    comp_rgb = render_strokes_to_rgb(trace.shadow1_strokes, comp_rgb, (0, 92, 255), antialiased=True)
+    comp_rgb = render_strokes_to_rgb(trace.shadow2_strokes, comp_rgb, (0, 174, 239), antialiased=True)
+    comp_rgb = render_strokes_to_rgb(trace.highlight_strokes, comp_rgb, (255, 42, 42), antialiased=True)
+    comp_rgb = render_strokes_to_rgb(trace.main_line_strokes, comp_rgb, (14, 14, 18), antialiased=True)
 
     return layers_rgba, role_map_rgb, comp_rgb
 
@@ -200,15 +201,15 @@ def process_anime_image(
     rgb: np.ndarray,
     config: Optional[PipelineConfig] = None,
 ) -> PipelineResult:
-    """Run the complete 5-stage pipeline on an RGB uint8 numpy image."""
+    """Run the complete 5-stage v2 pipeline on an RGB uint8 numpy image."""
     t0 = time.perf_counter()
     cfg = config or PipelineConfig()
 
     work_rgb = _resize_if_needed(rgb, cfg.max_dimension)
     h, w = work_rgb.shape[:2]
 
-    # Stage 3 core: Extract strictly binarized black main lineart
-    ink_mask = extract_main_lineart(
+    # Stage 3 core (v2): Complete Douga centerline strokes + clean ink mask
+    line_res: LineartResult = extract_main_lineart_v2(
         work_rgb,
         sensitivity=cfg.line_sensitivity,
         min_component_area=cfg.line_min_area,
@@ -218,7 +219,7 @@ def process_anime_image(
     # Stage 2 core: Full binarized anti-alias-free cel quantization
     quant = quantize_to_binarized_cel(
         work_rgb,
-        ink_mask=ink_mask,
+        ink_mask=line_res.raw_ink_mask,
         n_colors=cfg.n_colors,
         smooth_strength=cfg.smooth_strength,
         merge_delta_e=cfg.merge_delta_e,
@@ -229,25 +230,32 @@ def process_anime_image(
     palette = classify_palette(
         label_map=quant.label_map,
         palette_rgb=quant.palette_rgb,
-        ink_mask=ink_mask,
+        ink_mask=line_res.douga_mask,
         has_background=quant.has_background,
         role_overrides=cfg.role_overrides or None,
         family_overrides=cfg.family_overrides or None,
     )
 
-    # Stage 4 core: Shadow & Highlight trace line extraction
+    # Stage 4 core (v2): Smooth centerline shadow & highlight trace strokes
     trace = extract_trace_lines(
         label_map=quant.label_map,
-        ink_mask=ink_mask,
+        ink_mask=line_res.douga_mask,
         palette_entries=palette,
+        main_line_strokes=line_res.strokes,
         trace_thickness=cfg.trace_thickness,
         min_trace_length=cfg.trace_min_length,
         distinguish_shadow2_color=cfg.distinguish_shadow2_color,
     )
 
-    # Stage 3 raster preview (crisp black lineart on pure white)
-    stage03_rgb = np.full((h, w, 3), 255, dtype=np.uint8)
-    stage03_rgb[ink_mask > 0] = np.array([12, 12, 16], dtype=np.uint8)
+    # Stage 2 raster preview (smooth flat cel + clean Douga black strokes)
+    stage02_rgb = render_strokes_to_rgb(
+        line_res.strokes, quant.cel_flat_rgb.copy(), (14, 14, 18), antialiased=True
+    )
+
+    # Stage 3 raster preview (crisp Douga black centerline strokes on pure white)
+    stage03_rgb = render_strokes_to_rgb(
+        line_res.strokes, np.full((h, w, 3), 255, dtype=np.uint8), (14, 14, 18), antialiased=True
+    )
 
     # Stage 5 layers & inspection maps
     layers_rgba, stage05_role_rgb, stage05_comp_rgb = _build_layers_and_stage05(
@@ -276,7 +284,7 @@ def process_anime_image(
         quant_result=quant,
         trace_result=trace,
         stage01_original_rgb=work_rgb,
-        stage02_cel_rgb=quant.cel_with_ink_rgb,
+        stage02_cel_rgb=stage02_rgb,
         stage03_lineart_rgb=stage03_rgb,
         stage04_trace_rgb=trace.trace_preview_rgb,
         stage04_retas_rgb=trace.retas_binarized_rgb,
@@ -293,7 +301,7 @@ def reclassify_result(
     prev: PipelineResult,
     role_overrides: Dict[int, str],
     trace_thickness: int = 2,
-    trace_min_length: int = 6,
+    trace_min_length: int = 8,
     distinguish_shadow2_color: bool = True,
 ) -> PipelineResult:
     """
@@ -302,6 +310,7 @@ def reclassify_result(
     """
     t0 = time.perf_counter()
     ink_mask = prev.trace_result.main_line_mask
+    main_strokes = prev.trace_result.main_line_strokes
     quant = prev.quant_result
 
     palette = classify_palette(
@@ -316,6 +325,7 @@ def reclassify_result(
         label_map=quant.label_map,
         ink_mask=ink_mask,
         palette_entries=palette,
+        main_line_strokes=main_strokes,
         trace_thickness=trace_thickness,
         min_trace_length=trace_min_length,
         distinguish_shadow2_color=distinguish_shadow2_color,
